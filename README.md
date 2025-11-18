@@ -4,7 +4,7 @@ A Cloudflare-native conversational agent that assists with planning and hosting 
 
 ## Overview
 
-Board Game Night Studio provides a compact, end-to-end example of an AI-powered application built on the Cloudflare platform. It handles game recommendations, rules explanations, event planning, and invitation text generation while maintaining durable, personalized memory over time.
+Board Game Night Studio provides a compact, end-to-end example of an AI-powered application Agen built on the Cloudflare platform. It handles game recommendations, rules explanations, event planning, and invitation text generation while maintaining durable, personalized memory over time.
 
 Key capabilities include:
 

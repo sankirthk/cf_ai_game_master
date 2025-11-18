@@ -294,17 +294,17 @@ export default function Chat() {
                   </div>
                   <h3 className="font-semibold text-lg">Welcome to AI Chat</h3>
                   <p className="text-muted-foreground text-sm">
-                    Start a conversation with your AI assistant. Try asking
+                    Start a conversation with GameMaster. Try asking
                     about:
                   </p>
                   <ul className="text-sm text-left space-y-2">
                     <li className="flex items-center gap-2">
                     <span className="text-[#b388ff] dark:text-[#d9c6ff]">•</span>
-                      <span>Weather information for any city</span>
+                      <span>Game recommendations for 6 people.</span>
                     </li>
                     <li className="flex items-center gap-2">
                     <span className="text-[#b388ff] dark:text-[#d9c6ff]">•</span>
-                      <span>Local time in different locations</span>
+                      <span>Explain the rules of Catan.</span>
                     </li>
                   </ul>
                 </div>
