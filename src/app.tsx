@@ -14,6 +14,7 @@ import { Toggle } from "@/components/toggle/Toggle";
 import { Textarea } from "@/components/textarea/Textarea";
 import { MemoizedMarkdown } from "@/components/memoized-markdown";
 import { ToolInvocationCard } from "@/components/tool-invocation-card/ToolInvocationCard";
+import { Loader } from "@/components/loader/Loader";
 
 // Icon imports
 import {
@@ -29,7 +30,7 @@ import {
 // List of tools that require human confirmation
 // NOTE: this should match the tools that don't have execute functions in tools.ts
 const toolsRequiringConfirmation: (keyof typeof tools)[] = [
-  "getWeatherInformation"
+  // No confirmation tools currently
 ];
 
 export default function Chat() {
@@ -40,6 +41,14 @@ export default function Chat() {
   });
   const [showDebug, setShowDebug] = useState(false);
   const [textareaHeight, setTextareaHeight] = useState("auto");
+  const [expandedThinks, setExpandedThinks] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [agentState, setAgentState] = useState<{
+    library: string[];
+    preferences: string[];
+    events: { id: string; title: string; date?: string; games: string[] }[];
+  } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const scrollToBottom = useCallback(() => {
@@ -71,7 +80,10 @@ export default function Chat() {
   };
 
   const agent = useAgent({
-    agent: "chat"
+    agent: "chat",
+    onStateUpdate: (state) => {
+      setAgentState(state as typeof agentState);
+    }
   });
 
   const [agentInput, setAgentInput] = useState("");
@@ -131,6 +143,39 @@ export default function Chat() {
     )
   );
 
+  const parseThink = (text: string) => {
+    const matches = [...text.matchAll(/<think>([\s\S]*?)<\/think>/gi)];
+    let thinkContent = matches
+      .map((m) => m[1]?.trim())
+      .filter(Boolean)
+      .join("\n\n");
+    let mainContent =
+      matches.length > 0
+        ? text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim()
+        : text.trim();
+
+    // Handle malformed cases where only closing tag is present
+    if (!thinkContent && text.includes("</think>") && !text.includes("<think>")) {
+      const [before, ...rest] = text.split("</think>");
+      const after = rest.join("</think>");
+      if (before?.trim()) thinkContent = before.trim();
+      if (after?.trim()) mainContent = after.trim();
+    }
+
+    // Handle cases where opening tag exists without a closing tag
+    if (!thinkContent && text.includes("<think>")) {
+      const [, after] = text.split("<think>");
+      if (after) {
+        const [maybeThink, ...rest] = after.split("</think>");
+        if (maybeThink?.trim()) thinkContent = maybeThink.trim();
+        const remainder = rest.join("</think>").trim();
+        if (remainder) mainContent = remainder;
+      }
+    }
+
+    return { thinkContent, mainContent };
+  };
+
   const formatTime = (date: Date) => {
     return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   };
@@ -139,12 +184,12 @@ export default function Chat() {
     <div className="h-[100vh] w-full p-4 flex justify-center items-center bg-fixed overflow-hidden">
       <HasOpenAIKey />
       <div className="h-[calc(100vh-2rem)] w-full mx-auto max-w-lg flex flex-col shadow-xl rounded-md overflow-hidden relative border border-neutral-300 dark:border-neutral-800">
-        <div className="px-4 py-3 border-b border-neutral-300 dark:border-neutral-800 flex items-center gap-3 sticky top-0 z-10">
+        <div className="px-4 py-3 border-b border-[#d7c7ff] dark:border-[#3b305f] flex items-center gap-3 sticky top-0 z-10 bg-gradient-to-r from-[#f5f0ff] via-[#eee4ff] to-[#e0d4ff] dark:from-[#1f1a2e] dark:via-[#211d33] dark:to-[#241f39]">
           <div className="flex items-center justify-center h-8 w-8">
             <svg
               width="28px"
               height="28px"
-              className="text-[#F48120]"
+              className="text-[#b388ff] dark:text-[#d9c6ff]"
               data-icon="agents"
             >
               <title>Cloudflare Agents</title>
@@ -159,7 +204,12 @@ export default function Chat() {
           </div>
 
           <div className="flex-1">
-            <h2 className="font-semibold text-base">AI Chat Agent</h2>
+            <h2 className="font-semibold text-base text-[#4b3c72] dark:text-[#e7d8ff]">
+              Board Game Night Studio
+            </h2>
+            <p className="text-xs text-neutral-600 dark:text-neutral-300">
+              Planning made playful.
+            </p>
           </div>
 
           <div className="flex items-center gap-2 mr-2">
@@ -194,11 +244,52 @@ export default function Chat() {
 
         {/* Messages */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-24 max-h-[calc(100vh-10rem)]">
+          {agentState && (
+            <Card className="p-3 mb-2 text-sm bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800">
+              <div className="flex flex-wrap gap-4">
+                <div>
+                  <p className="font-semibold text-xs uppercase text-muted-foreground">
+                    Library
+                  </p>
+                  <p className="text-sm">
+                    {agentState.library.length > 0
+                      ? agentState.library.join(", ")
+                      : "None saved"}
+                  </p>
+                </div>
+                <div>
+                  <p className="font-semibold text-xs uppercase text-muted-foreground">
+                    Preferences
+                  </p>
+                  <p className="text-sm">
+                    {agentState.preferences.length > 0
+                      ? agentState.preferences.join(", ")
+                      : "None saved"}
+                  </p>
+                </div>
+                <div>
+                  <p className="font-semibold text-xs uppercase text-muted-foreground">
+                    Past Events
+                  </p>
+                  <p className="text-sm">
+                    {agentState.events.length > 0
+                      ? agentState.events
+                          .map(
+                            (e) =>
+                              `${e.title}${e.date ? ` (${e.date})` : ""}: ${e.games.join(", ")}`
+                          )
+                          .join(" | ")
+                      : "None saved"}
+                  </p>
+                </div>
+              </div>
+            </Card>
+          )}
           {agentMessages.length === 0 && (
             <div className="h-full flex items-center justify-center">
               <Card className="p-6 max-w-md mx-auto bg-neutral-100 dark:bg-neutral-900">
                 <div className="text-center space-y-4">
-                  <div className="bg-[#F48120]/10 text-[#F48120] rounded-full p-3 inline-flex">
+                  <div className="bg-[#b388ff]/10 text-[#b388ff] dark:bg-[#d9c6ff]/20 dark:text-[#d9c6ff] rounded-full p-3 inline-flex">
                     <Robot size={24} />
                   </div>
                   <h3 className="font-semibold text-lg">Welcome to AI Chat</h3>
@@ -208,11 +299,11 @@ export default function Chat() {
                   </p>
                   <ul className="text-sm text-left space-y-2">
                     <li className="flex items-center gap-2">
-                      <span className="text-[#F48120]">•</span>
+                    <span className="text-[#b388ff] dark:text-[#d9c6ff]">•</span>
                       <span>Weather information for any city</span>
                     </li>
                     <li className="flex items-center gap-2">
-                      <span className="text-[#F48120]">•</span>
+                    <span className="text-[#b388ff] dark:text-[#d9c6ff]">•</span>
                       <span>Local time in different locations</span>
                     </li>
                   </ul>
@@ -251,6 +342,15 @@ export default function Chat() {
                       <div>
                         {m.parts?.map((part, i) => {
                           if (part.type === "text") {
+                            const key = `${m.id}-${i}`;
+                            const { thinkContent, mainContent } =
+                              parseThink(part.text);
+                            const showThink = expandedThinks.has(key);
+                            const visibleMain =
+                              mainContent ||
+                              (thinkContent
+                                ? "(message content hidden; thinking available below)"
+                                : "");
                             return (
                               // biome-ignore lint/suspicious/noArrayIndexKey: immutable index
                               <div key={i}>
@@ -274,11 +374,37 @@ export default function Chat() {
                                   )}
                                   <MemoizedMarkdown
                                     id={`${m.id}-${i}`}
-                                    content={part.text.replace(
+                                    content={visibleMain.replace(
                                       /^scheduled message: /,
                                       ""
                                     )}
                                   />
+                                  {thinkContent && (
+                                    <div className="mt-2 border-t border-neutral-200 dark:border-neutral-800 pt-2">
+                                      <button
+                                        type="button"
+                                        className="text-xs text-blue-600 dark:text-blue-400 underline"
+                                        onClick={() => {
+                                          setExpandedThinks((prev) => {
+                                            const next = new Set(prev);
+                                            if (next.has(key)) {
+                                              next.delete(key);
+                                            } else {
+                                              next.add(key);
+                                            }
+                                            return next;
+                                          });
+                                        }}
+                                      >
+                                        {showThink ? "Hide thinking" : "Show thinking"}
+                                      </button>
+                                      {showThink && (
+                                        <pre className="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">
+                                          {thinkContent}
+                                        </pre>
+                                      )}
+                                    </div>
+                                  )}
                                 </Card>
                                 <p
                                   className={`text-xs text-muted-foreground mt-1 ${
@@ -336,6 +462,19 @@ export default function Chat() {
               </div>
             );
           })}
+          {(status === "submitted" || status === "streaming") && (
+            <div className="flex justify-start">
+              <div className="flex gap-2 max-w-[85%]">
+                <Avatar username={"AI"} className="flex-shrink-0" />
+                <Card className="p-3 rounded-md bg-neutral-100 dark:bg-neutral-900 rounded-bl-none border-assistant-border">
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Loader size={16} className="text-[#b388ff]" />
+                    <span>Thinking...</span>
+                  </div>
+                </Card>
+              </div>
+            </div>
+          )}
           <div ref={messagesEndRef} />
         </div>
 

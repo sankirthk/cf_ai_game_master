@@ -1,238 +1,137 @@
-# 🤖 Chat Agent Starter Kit
+# Board Game Night Studio
 
-![npm i agents command](./npm-agents-banner.svg)
+A Cloudflare-native conversational agent that assists with planning and hosting board-game nights. The project demonstrates how to build a stateful AI application using Cloudflare Agents, Workers AI, state synchronization, and optional Browser Rendering for live web-integrated tools.
 
-<a href="https://deploy.workers.cloudflare.com/?url=https://github.com/cloudflare/agents-starter"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"/></a>
+## Overview
 
-A starter template for building AI-powered chat agents using Cloudflare's Agent platform, powered by [`agents`](https://www.npmjs.com/package/agents). This project provides a foundation for creating interactive chat experiences with AI, complete with a modern UI and tool integration capabilities.
+Board Game Night Studio provides a compact, end-to-end example of an AI-powered application built on the Cloudflare platform. It handles game recommendations, rules explanations, event planning, and invitation text generation while maintaining durable, personalized memory over time.
 
-## Features
+Key capabilities include:
 
-- 💬 Interactive chat interface with AI
-- 🛠️ Built-in tool system with human-in-the-loop confirmation
-- 📅 Advanced task scheduling (one-time, delayed, and recurring via cron)
-- 🌓 Dark/Light theme support
-- ⚡️ Real-time streaming responses
-- 🔄 State management and chat history
-- 🎨 Modern, responsive UI
+- Four internally managed functional modes (recommendations, rules, planning, invites) selected automatically by the model.
+- Persistent memory for game libraries, preferences, and past events stored directly in Agent state.
+- Streaming responses using `streamText` from Workers AI.
+- Optional HTML search via Browser Rendering when configured.
 
-## Prerequisites
+The project is intentionally scoped to demonstrate Cloudflare’s state, workflow, and AI primitives in a practical, user-centric scenario.
 
-- Cloudflare account
-- OpenAI API key
+## Architecture
 
-## Quick Start
+### Core Components
 
-1. Create a new project:
+- **Cloudflare Agents / Durable Object (`Chat`)**  
+  Manages AI reasoning, tool execution, and persistent state.
 
-```bash
-npx create-cloudflare@latest --template cloudflare/agents-starter
-```
+- **Workers AI (`streamText`)**  
+  Streams responses, supports tool calling, and provides model inference.
 
-2. Install dependencies:
+- **Tools (`src/tools.ts`)**  
+  - `webSearchRecommendations(query)` – HTML search for related games.  
+  - `webSearchRules(game)` – Retrieves rulebook or overview content.  
+  - `getGameState`, `upsertLibrary`, `addPreference`, `addEvent` – Agent-backed state operations.
 
+- **React Frontend**  
+  A Pages app with:
+  - Real-time streaming chat  
+  - Collapsible reasoning (“thinking”) display  
+  - Synchronized state view via `useAgent`
+
+- **Optional Browser Rendering (`MYBROWSER`)**  
+  Enables server-side HTML fetch for search tools.
+
+## Repository Structure
+
+src/
+server.ts       // Agent logic, system prompt, state definitions
+tools.ts        // Search + state tools
+utils.ts        // Tool call helpers
+app.tsx         // UI: chat, streaming, state panel
+public/           // Static assets
+wrangler.jsonc    // Bindings: AI, Agent DO, MYBROWSER
+.dev.vars         // Local secrets (not committed)
+
+## Setup
+
+### 1. Install dependencies
 ```bash
 npm install
-```
 
-3. Set up your environment:
+2. Configure secrets
 
-Create a `.dev.vars` file:
+Create .dev.vars:
 
-```env
-OPENAI_API_KEY=your_openai_api_key
-```
+OPENAI_API_KEY=your_key_here
 
-4. Run locally:
+3. Enable Browser Rendering (optional)
 
-```bash
-npm start
-```
+Ensure Browser Rendering is enabled for your account.
+wrangler.jsonc includes:
 
-5. Deploy:
+"browser": { "binding": "MYBROWSER" }
 
-```bash
+4. Run locally
+
+npm run dev
+
+5. Deploy
+
 npm run deploy
-```
 
-## Project Structure
+Models and Tooling
+	•	Default model: @cf/meta/llama-4-scout-17b-16e-instruct
+	•	Fully compatible alternative for robust tool calling:
+	•	@cf/meta/llama-3.3-70b-instruct
+	•	Or an OpenAI model via AI Gateway (e.g., gpt-4o-mini)
 
-```
-├── src/
-│   ├── app.tsx        # Chat UI implementation
-│   ├── server.ts      # Chat agent logic
-│   ├── tools.ts       # Tool definitions
-│   ├── utils.ts       # Helper functions
-│   └── styles.css     # UI styling
-```
+Tools auto-execute. Confirmation flows can be added by defining tools without an execute function and implementing a confirmation UI.
 
-## Customization Guide
+State Management
 
-### Adding New Tools
+State is defined in the Agent as:
 
-Add new tools in `tools.ts` using the tool builder:
-
-```ts
-// Example of a tool that requires confirmation
-const searchDatabase = tool({
-  description: "Search the database for user records",
-  parameters: z.object({
-    query: z.string(),
-    limit: z.number().optional()
-  })
-  // No execute function = requires confirmation
-});
-
-// Example of an auto-executing tool
-const getCurrentTime = tool({
-  description: "Get current server time",
-  parameters: z.object({}),
-  execute: async () => new Date().toISOString()
-});
-
-// Scheduling tool implementation
-const scheduleTask = tool({
-  description:
-    "schedule a task to be executed at a later time. 'when' can be a date, a delay in seconds, or a cron pattern.",
-  parameters: z.object({
-    type: z.enum(["scheduled", "delayed", "cron"]),
-    when: z.union([z.number(), z.string()]),
-    payload: z.string()
-  }),
-  execute: async ({ type, when, payload }) => {
-    // ... see the implementation in tools.ts
-  }
-});
-```
-
-To handle tool confirmations, add execution functions to the `executions` object:
-
-```typescript
-export const executions = {
-  searchDatabase: async ({
-    query,
-    limit
-  }: {
-    query: string;
-    limit?: number;
-  }) => {
-    // Implementation for when the tool is confirmed
-    const results = await db.search(query, limit);
-    return results;
-  }
-  // Add more execution handlers for other tools that require confirmation
+type State = {
+  library: string[];
+  preferences: string[];
+  events: { id: string; title: string; date?: string; games: string[] }[];
 };
-```
 
-Tools can be configured in two ways:
+State is:
+	•	Durable across restarts
+	•	Immediately consistent
+	•	Thread-safe
+	•	Synced to all connected clients
+	•	Updated through immutable mutators (setLibrary, addPreference, addEvent, etc.)
 
-1. With an `execute` function for automatic execution
-2. Without an `execute` function, requiring confirmation and using the `executions` object to handle the confirmed action. NOTE: The keys in `executions` should match `toolsRequiringConfirmation` in `app.tsx`.
+A summarized version (memorySummary) is injected into the system prompt on each model call, grounding responses in stored user data.
 
-### Use a different AI model provider
+Frontend
 
-The starting [`server.ts`](https://github.com/cloudflare/agents-starter/blob/main/src/server.ts) implementation uses the [`ai-sdk`](https://sdk.vercel.ai/docs/introduction) and the [OpenAI provider](https://sdk.vercel.ai/providers/ai-sdk-providers/openai), but you can use any AI model provider by:
+The React UI includes:
+	•	Streaming chat interface
+	•	Collapsible reasoning trace
+	•	Color-neutral layout with gradient accents
+	•	Onboarding suggestions when chat is empty
+	•	Real-time state panel showing library, preferences, and events
 
-1. Installing an alternative AI provider for the `ai-sdk`, such as the [`workers-ai-provider`](https://sdk.vercel.ai/providers/community-providers/cloudflare-workers-ai) or [`anthropic`](https://sdk.vercel.ai/providers/ai-sdk-providers/anthropic) provider:
-2. Replacing the AI SDK with the [OpenAI SDK](https://github.com/openai/openai-node)
-3. Using the Cloudflare [Workers AI + AI Gateway](https://developers.cloudflare.com/ai-gateway/providers/workersai/#workers-binding) binding API directly
+Example Interactions
+	•	Recommendations:
+“Suggest 3 medium-weight games for 4 players. My library: Catan, Azul, Splendor.”
+	•	Rules:
+“Explain how to play Azul in under 2 minutes.”
+	•	Planning:
+“Plan a session for 5 people tonight from 7–10 pm, prefer light games.”
+	•	Invites:
+“Draft a WhatsApp invite for Saturday at 7 pm using Catan and Coup.”
+	•	Memory Updates:
+“Save my library: Catan, Wingspan, Coup, Azul.”
+“Add preference: no social deduction.”
 
-For example, to use the [`workers-ai-provider`](https://sdk.vercel.ai/providers/community-providers/cloudflare-workers-ai), install the package:
+Notes
+	•	Web search requires MYBROWSER.
+Without it, the search tools return configuration guidance.
+	•	Search uses HTML fetch and parsing rather than full puppeteer for simplicity and speed.
+	•	An unused src/index.ts file exists and can be removed safely.
 
-```sh
-npm install workers-ai-provider
-```
+⸻
 
-Add an `ai` binding to `wrangler.jsonc`:
 
-```jsonc
-// rest of file
-  "ai": {
-    "binding": "AI"
-  }
-// rest of file
-```
-
-Replace the `@ai-sdk/openai` import and usage with the `workers-ai-provider`:
-
-```diff
-// server.ts
-// Change the imports
-- import { openai } from "@ai-sdk/openai";
-+ import { createWorkersAI } from 'workers-ai-provider';
-
-// Create a Workers AI instance
-+ const workersai = createWorkersAI({ binding: env.AI });
-
-// Use it when calling the streamText method (or other methods)
-// from the ai-sdk
-- const model = openai("gpt-4o-2024-11-20");
-+ const model = workersai("@cf/deepseek-ai/deepseek-r1-distill-qwen-32b")
-```
-
-Commit your changes and then run the `agents-starter` as per the rest of this README.
-
-### Modifying the UI
-
-The chat interface is built with React and can be customized in `app.tsx`:
-
-- Modify the theme colors in `styles.css`
-- Add new UI components in the chat container
-- Customize message rendering and tool confirmation dialogs
-- Add new controls to the header
-
-### Example Use Cases
-
-1. **Customer Support Agent**
-   - Add tools for:
-     - Ticket creation/lookup
-     - Order status checking
-     - Product recommendations
-     - FAQ database search
-
-2. **Development Assistant**
-   - Integrate tools for:
-     - Code linting
-     - Git operations
-     - Documentation search
-     - Dependency checking
-
-3. **Data Analysis Assistant**
-   - Build tools for:
-     - Database querying
-     - Data visualization
-     - Statistical analysis
-     - Report generation
-
-4. **Personal Productivity Assistant**
-   - Implement tools for:
-     - Task scheduling with flexible timing options
-     - One-time, delayed, and recurring task management
-     - Task tracking with reminders
-     - Email drafting
-     - Note taking
-
-5. **Scheduling Assistant**
-   - Build tools for:
-     - One-time event scheduling using specific dates
-     - Delayed task execution (e.g., "remind me in 30 minutes")
-     - Recurring tasks using cron patterns
-     - Task payload management
-     - Flexible scheduling patterns
-
-Each use case can be implemented by:
-
-1. Adding relevant tools in `tools.ts`
-2. Customizing the UI for specific interactions
-3. Extending the agent's capabilities in `server.ts`
-4. Adding any necessary external API integrations
-
-## Learn More
-
-- [`agents`](https://github.com/cloudflare/agents/blob/main/packages/agents/README.md)
-- [Cloudflare Agents Documentation](https://developers.cloudflare.com/agents/)
-- [Cloudflare Workers Documentation](https://developers.cloudflare.com/workers/)
-
-## License
-
-MIT

@@ -4,130 +4,249 @@
  */
 import { tool, type ToolSet } from "ai";
 import { z } from "zod/v3";
-
 import type { Chat } from "./server";
 import { getCurrentAgent } from "agents";
-import { scheduleSchema } from "agents/schedule";
+import puppeteer from "@cloudflare/puppeteer";
 
-/**
- * Weather information tool that requires human confirmation
- * When invoked, this will present a confirmation dialog to the user
- */
-const getWeatherInformation = tool({
-  description: "show the weather in a given city to the user",
-  inputSchema: z.object({ city: z.string() })
-  // Omitting execute function makes this tool require human confirmation
-});
-
-/**
- * Local time tool that executes automatically
- * Since it includes an execute function, it will run without user confirmation
- * This is suitable for low-risk operations that don't need oversight
- */
-const getLocalTime = tool({
-  description: "get the local time for a specified location",
-  inputSchema: z.object({ location: z.string() }),
-  execute: async ({ location }) => {
-    console.log(`Getting local time for ${location}`);
-    return "10am";
-  }
-});
-
-const scheduleTask = tool({
-  description: "A tool to schedule a task to be executed at a later time",
-  inputSchema: scheduleSchema,
-  execute: async ({ when, description }) => {
-    // we can now read the agent context from the ALS store
+const webSearchRecommendations = tool({
+  description:
+    "Search the web for board game recommendations given a query (e.g., player count, theme). Returns parsed search results.",
+  inputSchema: z.object({
+    query: z
+      .string()
+      .describe("Search query, e.g. 'best 2-player tile-laying games'"),
+  }),
+  execute: async ({ query }) => {
     const { agent } = getCurrentAgent<Chat>();
+    const browserBinding = (agent as any)?.env?.MYBROWSER as Fetcher | undefined;
+    
+    if (!browserBinding) {
+      return "Browser binding not configured. Using knowledge cutoff recommendations instead.";
+    }
 
-    function throwError(msg: string): string {
-      throw new Error(msg);
-    }
-    if (when.type === "no-schedule") {
-      return "Not a valid schedule input";
-    }
-    const input =
-      when.type === "scheduled"
-        ? when.date // scheduled
-        : when.type === "delayed"
-          ? when.delayInSeconds // delayed
-          : when.type === "cron"
-            ? when.cron // cron
-            : throwError("not a valid schedule input");
     try {
-      agent!.schedule(input!, "executeTask", description);
+      const browser = await puppeteer.launch(browserBinding);
+      const page = await browser.newPage();
+      
+      // Use a simpler, more reliable search on BGG's geekmarket/browse
+      const searchUrl = `https://boardgamegeek.com/search/boardgame?q=${encodeURIComponent(query)}`;
+      await page.goto(searchUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+
+      await page.waitForSelector("body", { timeout: 5000 });
+
+      // Extract game titles from search results
+      const results = await page.evaluate(() => {
+        const games: Array<{ title: string; info?: string }> = [];
+        
+        // Look for result rows in the search page
+        const rows = document.querySelectorAll('tr[id^="row_"]');
+        
+        rows.forEach((row, index) => {
+          if (index < 8) { // Get top 8 results
+            const link = row.querySelector('a.primary');
+            const title = link?.textContent?.trim() || "";
+            
+            // Get any additional info (year, rating, etc)
+            const cells = row.querySelectorAll('td');
+            let info = "";
+            cells.forEach(cell => {
+              const text = cell.textContent?.trim();
+              if (text && text.match(/\d{4}/)) { // Year
+                info += text + " ";
+              }
+            });
+            
+            if (title) {
+              games.push({ title, info: info.trim() || undefined });
+            }
+          }
+        });
+
+        return games;
+      });
+
+      await browser.close();
+
+      if (results.length === 0) {
+        return `No results found on BGG for "${query}". This might be too specific. Try broader terms or use your knowledge of popular games matching this criteria.`;
+      }
+
+      return JSON.stringify({
+        query,
+        count: results.length,
+        games: results
+      }, null, 2);
     } catch (error) {
-      console.error("error scheduling task", error);
-      return `Error scheduling task: ${error}`;
+      console.error("Web search error:", error);
+      return `Web search failed: ${error instanceof Error ? error.message : "Unknown error"}. Please recommend games from your knowledge instead.`;
     }
-    return `Task scheduled for type "${when.type}" : ${input}`;
-  }
+  },
 });
 
-/**
- * Tool to list all scheduled tasks
- * This executes automatically without requiring human confirmation
- */
-const getScheduledTasks = tool({
-  description: "List all tasks that have been scheduled",
+const webSearchRules = tool({
+  description:
+    "Search BoardGameGeek for a specific game's information. Returns title, player count, playtime, and description. Use this ONLY if you don't already know the game rules.",
+  inputSchema: z.object({
+    game: z.string().describe("Exact board game name"),
+  }),
+  execute: async ({ game }) => {
+    const { agent } = getCurrentAgent<Chat>();
+    const browserBinding = (agent as any)?.env?.MYBROWSER as Fetcher | undefined;
+    
+    if (!browserBinding) {
+      return `Browser binding not configured. Please explain the rules of "${game}" using your training knowledge instead.`;
+    }
+
+    try {
+      const browser = await puppeteer.launch(browserBinding);
+      const page = await browser.newPage();
+      
+      // Direct search for the game
+      const searchUrl = `https://boardgamegeek.com/geeksearch.php?action=search&objecttype=boardgame&q=${encodeURIComponent(game)}`;
+      await page.goto(searchUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+
+      // Find first game result link
+      const gameHref = await page.evaluate(() => {
+        const firstLink = document.querySelector('table#collectionitems tr td a');
+        return firstLink?.getAttribute('href') || null;
+      });
+
+      if (!gameHref) {
+        await browser.close();
+        return `Could not find "${game}" on BoardGameGeek. Please provide rules based on your knowledge of this game, or suggest the user verify the game name.`;
+      }
+
+      // Navigate to game page
+      const fullUrl = gameHref.startsWith('http') ? gameHref : `https://boardgamegeek.com${gameHref}`;
+      await page.goto(fullUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+      
+      await page.waitForSelector('body', { timeout: 5000 });
+
+      // Extract basic game info
+      const gameInfo = await page.evaluate(() => {
+        // Get title
+        const titleEl = document.querySelector('h1 a, h1');
+        const title = titleEl?.textContent?.trim() || "";
+        
+        // Get stats from the game details section
+        const statsDiv = document.querySelector('div.gameplay-item-primary, div.game-header-body');
+        const statsText = statsDiv?.textContent || "";
+        
+        // Try to extract player count and time
+        const playersMatch = statsText.match(/(\d+[-–]\d+|\d+\+?)\s*players?/i);
+        const timeMatch = statsText.match(/(\d+[-–]\d+|\d+)\s*min/i);
+        
+        // Get description - try multiple selectors
+        let description = "";
+        const descSelectors = [
+          'div.game-header-description',
+          'article.game-description',
+          'div[itemprop="description"]',
+          'div.fr-view'
+        ];
+        
+        for (const selector of descSelectors) {
+          const el = document.querySelector(selector);
+          if (el) {
+            description = el.textContent?.trim().slice(0, 600) || "";
+            if (description.length > 50) break; // Found good description
+          }
+        }
+        
+        return {
+          title,
+          players: playersMatch ? playersMatch[0] : "Unknown",
+          playTime: timeMatch ? timeMatch[0] : "Unknown",
+          description: description || "No description available",
+          url: window.location.href
+        };
+      });
+
+      await browser.close();
+
+      // If we got minimal info, indicate that
+      if (gameInfo.description === "No description available" || gameInfo.description.length < 50) {
+        return JSON.stringify({
+          ...gameInfo,
+          note: "Limited information retrieved. Recommend using your knowledge to explain the rules."
+        }, null, 2);
+      }
+
+      return JSON.stringify(gameInfo, null, 2);
+    } catch (error) {
+      console.error("Rules search error:", error);
+      return `Failed to fetch rules for "${game}" from BGG: ${error instanceof Error ? error.message : "Unknown error"}. Please explain the rules using your training knowledge instead.`;
+    }
+  },
+});
+
+const getGameState = tool({
+  description: "Fetch stored game library, preferences, and past events",
   inputSchema: z.object({}),
   execute: async () => {
     const { agent } = getCurrentAgent<Chat>();
-
-    try {
-      const tasks = agent!.getSchedules();
-      if (!tasks || tasks.length === 0) {
-        return "No scheduled tasks found.";
-      }
-      return tasks;
-    } catch (error) {
-      console.error("Error listing scheduled tasks", error);
-      return `Error listing scheduled tasks: ${error}`;
-    }
-  }
+    const state = agent?.state || agent?.initialState;
+    return state;
+  },
 });
 
-/**
- * Tool to cancel a scheduled task by its ID
- * This executes automatically without requiring human confirmation
- */
-const cancelScheduledTask = tool({
-  description: "Cancel a scheduled task using its ID",
+const upsertLibrary = tool({
+  description: "Replace the saved game library with the provided list",
   inputSchema: z.object({
-    taskId: z.string().describe("The ID of the task to cancel")
+    games: z.array(z.string()).describe("Full list of owned games"),
   }),
-  execute: async ({ taskId }) => {
+  execute: async ({ games }) => {
     const { agent } = getCurrentAgent<Chat>();
-    try {
-      await agent!.cancelSchedule(taskId);
-      return `Task ${taskId} has been successfully canceled.`;
-    } catch (error) {
-      console.error("Error canceling scheduled task", error);
-      return `Error canceling task ${taskId}: ${error}`;
-    }
-  }
+    if (!agent) return "Agent unavailable";
+    await agent.setLibrary(
+      Array.from(new Set(games.map((g) => g.trim()).filter(Boolean)))
+    );
+    return agent.state;
+  },
 });
 
-/**
- * Export all available tools
- * These will be provided to the AI model to describe available capabilities
- */
+const addPreference = tool({
+  description: "Add a new preference or dislike",
+  inputSchema: z.object({
+    preference: z
+      .string()
+      .describe("Preference, e.g., 'no social deduction'"),
+  }),
+  execute: async ({ preference }) => {
+    const { agent } = getCurrentAgent<Chat>();
+    if (!agent) return "Agent unavailable";
+    await agent.addPreference(preference);
+    return agent.state;
+  },
+});
+
+const addEvent = tool({
+  description: "Append a past or planned game night event to memory",
+  inputSchema: z.object({
+    title: z.string(),
+    date: z.string().optional(),
+    games: z.array(z.string()).default([]),
+  }),
+  execute: async ({ title, date, games }) => {
+    const { agent } = getCurrentAgent<Chat>();
+    if (!agent) return "Agent unavailable";
+    await agent.addEvent({
+      id: crypto.randomUUID(),
+      title,
+      date,
+      games,
+    });
+    return agent.state;
+  },
+});
+
 export const tools = {
-  getWeatherInformation,
-  getLocalTime,
-  scheduleTask,
-  getScheduledTasks,
-  cancelScheduledTask
+  webSearchRecommendations,
+  webSearchRules,
+  getGameState,
+  upsertLibrary,
+  addPreference,
+  addEvent,
 } satisfies ToolSet;
 
-/**
- * Implementation of confirmation-required tools
- * This object contains the actual logic for tools that need human approval
- * Each function here corresponds to a tool above that doesn't have an execute function
- */
-export const executions = {
-  getWeatherInformation: async ({ city }: { city: string }) => {
-    console.log(`Getting weather information for ${city}`);
-    return `The weather in ${city} is sunny`;
-  }
-};
+export const executions = {};
